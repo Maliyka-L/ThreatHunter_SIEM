@@ -1,18 +1,23 @@
 from flask import Flask, redirect, render_template, request, url_for
 import os
 
-from modules import alert_engine, case_management, log_analysis, threat_intelligence
+from modules import alert_engine, case_management, log_analysis, network_threat_mapper, threat_intelligence
 
 app = Flask(__name__)
 
 WEB_LOG_PATH = os.environ.get("SIEM_WEB_LOG", "logs/web/sample.log")
 HOST_LOG_PATH = os.environ.get("SIEM_HOST_LOG", "logs/host/sample_logs.json")
+NETWORK_ALERTS_PATH = os.environ.get("SIEM_NETWORK_ALERTS", "data/network_alerts_sample.json")
 
 SEVERITY_ORDER = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 
 
 def collect_alerts():
-    alerts = log_analysis.run_detection(WEB_LOG_PATH) + alert_engine.run_detection(HOST_LOG_PATH)
+    alerts = (
+        log_analysis.run_detection(WEB_LOG_PATH)
+        + alert_engine.run_detection(HOST_LOG_PATH)
+        + network_threat_mapper.load_alerts(NETWORK_ALERTS_PATH)
+    )
     alerts, intel = threat_intelligence.enrich_alerts(alerts)
 
     alerts.sort(key=lambda a: a.get("time", ""))

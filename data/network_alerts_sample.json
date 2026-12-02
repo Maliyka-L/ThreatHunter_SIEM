@@ -1,0 +1,32 @@
+[
+    {
+        "source": "network_threat_mapper",
+        "time": "2026-11-01 09:12:04",
+        "ip": "192.168.1.50",
+        "type": "port_scan",
+        "severity": "high",
+        "reason": "Connection attempts to 25 ports on 192.168.1.10.",
+        "title": "Port Scan",
+        "mitre": "T1046"
+    },
+    {
+        "source": "network_threat_mapper",
+        "time": "2026-11-01 09:12:04",
+        "ip": "203.0.113.45",
+        "type": "beaconing",
+        "severity": "medium",
+        "reason": "12 connections from 192.168.1.10 to port 443 every 60 seconds.",
+        "title": "Beaconing",
+        "mitre": "T1071"
+    },
+    {
+        "source": "network_threat_mapper",
+        "time": "2026-11-01 09:12:04",
+        "ip": "192.168.1.10",
+        "type": "suspicious_dns",
+        "severity": "medium",
+        "reason": "Random-looking subdomain: x9k2qm7vb4tz8wp1lr6d.example.net",
+        "title": "Suspicious DNS",
+        "mitre": "T1071.004"
+    }
+]
