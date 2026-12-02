@@ -17,3 +17,6 @@ env/
 Thumbs.db
 
 data/cases.json
+
+# Real network alerts (contain home IP addresses)
+data/network_alerts.json

@@ -1,202 +1,196 @@
-# Network Threat Mapper
+# ThreatHunter SIEM
 
-A Python tool that analyses packet captures (`.pcap` / `.pcapng`) for signs of malicious network activity. It groups packets into connections, runs blue team detections, maps each alert to MITRE ATT&CK, scores the overall risk and presents the findings in a command line report, JSON and text exports, a network graph and a web dashboard.
+A Security Information and Event Management (SIEM) project built with Python and Flask. It brings my separate security tools together into one system that detects suspicious activity, enriches it with threat intelligence, and tracks investigations.
 
-Part of my cyber security portfolio, alongside [ThreatHunter SIEM](https://github.com/Maliyka-L/ThreatHunter_SIEM).
+## Modules
 
-## Features
+| Module | Status | Based on |
+|---|---|---|
+| Log Analysis | ✅ Integrated | [log_parser_alerting_tool](https://github.com/Maliyka-L/log_parser_alerting_tool) |
+| Alert Engine | ✅ Integrated | [alert_engine](https://github.com/Maliyka-L/alert_engine) |
+| Threat Intelligence | ✅ Integrated | [Threat_Intelligence_module](https://github.com/Maliyka-L/Threat_Intelligence_module) |
+| Case Management | ✅ Integrated | [Investigation_Manager](https://github.com/Maliyka-L/Investigation_Manager) |
 
-- **Traffic analysis:** protocol statistics, internal vs external hosts, top talkers and top ports
-- **Threat detection:** port scans, brute force attempts, beaconing, suspicious DNS, cleartext protocols and suspicious ports
-- **MITRE ATT&CK mapping:** every alert is tagged with its technique ID
-- **Risk scoring:** a 0–100 score with an overall LOW / MEDIUM / HIGH rating
-- **Reporting:** JSON findings, a text executive summary and network graph data and image
-- **Dashboard:** a Flask web page with summary cards, an alert table and a protocol chart
-- **SIEM integration:** alerts are exported in [ThreatHunter SIEM](https://github.com/Maliyka-L/ThreatHunter_SIEM)'s alert format, so they appear alongside its other modules with threat intelligence and case management
-- **Privacy:** exported alerts are always anonymised, and `--anonymise` hides real IP addresses in the console output too
+## Log Analysis
 
-## Detections
+Scans web server logs and raises alerts using six detection rules:
 
-| Detection | Logic | Severity | MITRE ATT&CK |
+| Rule | What it detects | Severity |
+|---|---|---|
+| Brute force | Repeated failed logins (401/403) from one IP in a short time window | High |
+| Admin access | Requests to `/admin` pages | Medium |
+| After hours | Activity between 00:00 and 06:00 | Low |
+| High volume | Too many requests from one IP in a short time | Medium |
+| Endpoint scanning | One IP requesting many different pages | Medium |
+| Suspicious user-agent | Tools such as curl, sqlmap, nmap and python-requests | Medium |
+
+Thresholds, the allow list, severities and which rules are switched on are all set in `config/log_analysis.json`. Duplicate alerts for the same IP and rule are merged, keeping the strongest one.
+
+![Log Analysis alerts](screenshots/log_analysis_tool.png)
+
+## Alert Engine
+
+Analyses host and authentication events (logins, process creation, account changes) and maps every detection to MITRE ATT&CK:
+
+| Rule | What it detects | Severity | MITRE |
 |---|---|---|---|
-| Port Scan | One source sends connection attempts (TCP SYN) to 10 or more ports on the same host | HIGH | [T1046 Network Service Discovery](https://attack.mitre.org/techniques/T1046/) |
-| Brute Force | 10 or more separate connection attempts to FTP, SSH or RDP | HIGH | [T1110 Brute Force](https://attack.mitre.org/techniques/T1110/) |
-| Cleartext Protocol | A host uses FTP, Telnet or HTTP (one alert per host and protocol) | MEDIUM | [T1040 Network Sniffing](https://attack.mitre.org/techniques/T1040/) |
-| Beaconing | 5 or more connections to the same host and port at a steady interval (10 seconds or more apart, under 20% variation) | MEDIUM | [T1071 Application Layer Protocol](https://attack.mitre.org/techniques/T1071/) |
-| Suspicious DNS | DNS lookups with very long or random-looking subdomains, or 30 or more different subdomains of one domain from the same host (signs of DNS tunnelling or generated domains) | MEDIUM | [T1071.004 Application Layer Protocol: DNS](https://attack.mitre.org/techniques/T1071/004/) |
-| Unusual Port | Traffic to ports commonly used by malware and reverse shells (1337, 4444, 5555, 31337) | LOW | [T1571 Non-Standard Port](https://attack.mitre.org/techniques/T1571/) |
+| Multiple failed logins | 5 or more failed logins from one IP | Medium | T1110 |
+| Suspicious PowerShell | Encoded PowerShell commands | High | T1059 |
+| New administrator account | An admin account being created | High | T1136 |
+| Known malicious IP | An IP on the malicious IP list | Critical | T1071 |
+| Possible account compromise | Failed logins, then a successful login from the same IP, then an admin account created within 60 minutes | Critical | T1078 |
 
-Only TCP SYN packets without ACK count as connection attempts, so normal replies from DNS servers and websites to random ephemeral ports are not mistaken for scans.
+Thresholds, the correlation window, the malicious IP list and which rules are switched on are set in `config/alert_engine.json`.
 
-## Architecture
+## Threat Intelligence
 
-```mermaid
-flowchart LR
-    A[PCAP file] --> B[pcap_loader]
-    B --> C[connection_extractor]
-    C --> D[Traffic analysis<br>statistics, hosts,<br>top talkers, ports]
-    C --> E[Detections<br>port scan, brute force,<br>beaconing, cleartext,<br>unusual ports]
-    B --> K[dns_extractor] --> L[Suspicious DNS<br>detection]
-    L --> F
-    E --> F[MITRE mapping]
-    F --> G[Risk score]
-    G --> H[Reports<br>JSON, text summary]
-    C --> I[Network graph<br>JSON, PNG]
-    H --> J[Flask dashboard]
-    G --> S[SIEM export] --> T[ThreatHunter SIEM]
-    U[Anonymiser] -.-> H
-    U -.-> I
+Every IP address found in an alert is checked against **VirusTotal** and **AbuseIPDB**, then given a risk score from 0 to 100 and a level (Low, Medium, High or Critical), with likely MITRE ATT&CK techniques.
+
+- **Private IPs** (such as `10.x.x.x` and `192.168.x.x`) are recognised and skipped, because they can't be looked up
+- **Results are cached** in `data/indicators.json` for 24 hours, so each IP is only looked up once
+- **At most 4 IPs are looked up per page load**, to stay within VirusTotal's free limit of 4 lookups a minute; any others wait for the next refresh
+- **Any IP rated High or Critical** raises a new Critical alert from `threat_intelligence`
+- **If a lookup fails** (no keys, a bad key or no internet), the SIEM carries on and shows the reason, and the IP is tried again next time
+
+The **Threat Intelligence** page lists every IP with its status, risk score, VirusTotal detections, AbuseIPDB score, country, report count, MITRE techniques and how many alerts it appears in.
+
+![Threat Intelligence page](screenshots/threat_intel.png)
+
+Settings such as the cache time, the lookup limit and which risk levels raise an alert are in `config/threat_intelligence.json`.
+
+### API keys
+
+Both services have free accounts. Copy `.env.example` to `.env` and add your keys:
+
+```
+VT_API_KEY=your-virustotal-key
+ABUSEIPDB_API_KEY=your-abuseipdb-key
 ```
 
-```
-Network-Threat-Mapper/
-├── main.py              Entry point and command line output
-├── config.py            Suspicious port list
-├── parser/              Loading the capture and traffic analysis
-├── detections/          Detection rules, MITRE mapping and risk scoring
-├── reports/             JSON, text and anonymised exports
-├── network/             Network graph building, export and image
-├── dashboard/           Flask app and HTML template
-├── utils/               IP address anonymiser
-└── tests/               pytest unit tests
-```
+The `.env` file is in `.gitignore`, so your keys never go to GitHub. Without keys, everything else still works and public IPs show "API keys not set".
 
-## Installation
+## Case Management
 
-Requires Python 3.10 or later.
+High and Critical alerts can be turned into cases in [Investigation_Manager](https://github.com/Maliyka-L/Investigation_Manager), using its API.
 
-```bash
-git clone https://github.com/Maliyka-L/Network-Threat-Mapper.git
-cd Network-Threat-Mapper
-python -m venv venv
-```
+- The **Cases** page lists every High and Critical alert that doesn't have a case yet
+- Clicking **Create Cases** sends each one to Investigation Manager, with a title, severity, description, the IP as an IOC and any MITRE ATT&CK techniques
+- **Each alert only becomes one case.** The SIEM remembers which alerts already have a case in `data/cases.json`, so pressing the button again won't create duplicates
+- Every alert with a case shows its case ID on the dashboard and alerts page, linking straight to the case in Investigation Manager
+- **If something goes wrong** (Investigation Manager isn't running, the API key is wrong or its API is switched off), the SIEM carries on and shows the reason
 
-Activate the virtual environment:
+Which severities become cases is set in `config/case_management.json`.
 
-```bash
-# Windows
-venv\Scripts\activate
+![Cases created in Investigation Manager](screenshots/case_management.png)
 
-# macOS / Linux
-source venv/bin/activate
-```
+### Connecting to Investigation Manager
 
-Install the dependencies:
+Investigation Manager runs on port 5000, so the SIEM runs on port **5001**.
 
-```bash
-pip install -r requirements.txt
-```
+1. Pick an API key (any long random text) and add it to the SIEM's `.env`:
 
-## Usage
+   ```
+   IM_URL=http://127.0.0.1:5000
+   IM_API_KEY=your-chosen-key
+   ```
 
-Capture some traffic with [Wireshark](https://www.wireshark.org/) and save it as a `.pcapng` file, then run:
+2. Start Investigation Manager in its own terminal with the **same** key:
 
-```bash
-python main.py path/to/capture.pcapng --anonymise
-```
+   ```powershell
+   $env:IM_API_KEY="your-chosen-key"   # Windows PowerShell
+   python app.py
+   ```
 
-| Option | Description |
+3. Start the SIEM in a second terminal, open the **Cases** page and click **Create Cases**.
+
+## How alerts come together
+
+Both modules produce alerts in the same standard format, so the SIEM can show them side by side:
+
+| Field | Meaning |
 |---|---|
-| `--anonymise` | Replace real IP addresses with labels such as `HOST-1` and `EXT-1` |
-| `--top N` | Number of connections to show in the table (default 10) |
-
-Output files are saved to the `reports/` folder:
-
-- `findings.json`: alerts, summary and risk score (anonymised)
-- `siem_alerts.json`: alerts in ThreatHunter SIEM's format (real addresses, for threat intelligence)
-- `executive_summary.txt`: text summary
-- `network_graph.json` and `network_graph.png`: network graph
-
-To view the dashboard, run the analysis first, then:
-
-```bash
-python dashboard/app.py
-```
-
-Then open http://127.0.0.1:5002 in your browser.
-
-Run the tests with:
-
-```bash
-pytest
-```
-
-## ThreatHunter SIEM Integration
-
-Each run also saves `reports/siem_alerts.json`, with every alert converted to the SIEM's standard format:
-
-| Field | Value |
-|---|---|
-| `source` | `network_threat_mapper` |
-| `time` | Start of the capture |
-| `ip` | The address to investigate: the destination for beaconing and unusual ports, otherwise the source |
-| `type` | The detection, such as `port_scan` or `beaconing` |
-| `severity` | `low`, `medium` or `high` |
+| `source` | Which module raised it (`log_analysis`, `alert_engine` or `threat_intelligence`) |
+| `time` | When the activity happened |
+| `ip` | The IP address involved, if any |
+| `type` | The detection rule |
+| `severity` | `low`, `medium`, `high` or `critical` |
 | `reason` | What was detected |
-| `mitre` | MITRE ATT&CK technique ID |
+| `mitre` | MITRE ATT&CK technique, where mapped |
 
-To show the alerts in ThreatHunter SIEM, point it at this file before starting it:
+Alert Engine alerts also carry extra details where relevant, such as the username, host or command, and every alert with an IP carries its threat intelligence result.
+
+The dashboard shows totals for each severity, the number of malicious IPs and the number of cases created, and the alerts page lists every alert from all modules, most severe first.
+
+## Running it locally
 
 ```bash
-$env:SIEM_NETWORK_ALERTS="C:\path\to\Network-Threat-Mapper\reports\siem_alerts.json"   # Windows PowerShell
+git clone https://github.com/Maliyka-L/ThreatHunter_SIEM.git
+cd ThreatHunter_SIEM
+python -m venv venv
+venv\Scripts\activate        # Windows
+# source venv/bin/activate   # macOS / Linux
+pip install -r requirements.txt
+copy .env.example .env       # then add your API keys to .env
 python app.py
 ```
 
-The SIEM then enriches the IP addresses with threat intelligence and can open cases in Investigation Manager for high severity alerts. This file keeps real IP addresses so threat intelligence lookups work, so it is excluded from the repository by `.gitignore`.
+Then open http://127.0.0.1:5001 in your browser. To use a different port, set `SIEM_PORT` before starting it.
 
-## Screenshots
+By default the SIEM analyses `logs/web/sample.log` (web server logs) and `logs/host/sample_logs.json` (host events). To analyse different logs, set `SIEM_WEB_LOG` or `SIEM_HOST_LOG` before starting it:
 
-**Dashboard**
+```bash
+$env:SIEM_WEB_LOG="logs/web/brute_force_activity.log"   # Windows PowerShell
+$env:SIEM_HOST_LOG="logs/host/sample_logs.json"
+# export SIEM_WEB_LOG=logs/web/brute_force_activity.log  # macOS / Linux
+python app.py
+```
 
-![Dashboard](screenshots/commit-31-dashboard-live-data.png)
+To turn on Flask debug mode while developing, set `FLASK_DEBUG=1`. It's off by default.
 
-**Dashboard protocol chart**
+## Log formats
 
-![Protocol chart](screenshots/commit-32-dashboard-chart.png)
+**Web server logs** (one line per request): date, time, IP, method, path, status code and user-agent.
 
-**Threat alerts and risk score on a normal home network**
+```
+2024-10-05 10:01:01 192.168.0.10 GET /login 401 curl/7.88.1
+```
 
-![Detection results](screenshots/commit-30-detection-tuning.png)
+**Host events** (a JSON list), for example:
 
-**Connection table (anonymised)**
+```json
+{"timestamp": "2026-11-01T08:15:00", "event_type": "failed_login", "source_ip": "10.0.0.5"}
+```
 
-![Connection table](screenshots/commit-03-connections.png)
+## Project structure
 
-**Traffic summary and top talkers**
-
-![Top talkers](screenshots/commit-06-top-talkers.png)
-
-**Network graph**
-
-![Network graph](screenshots/commit-21-network-visualisation.png)
-
-## Project Walkthrough
-
-I built the project in small commits, with a screenshot of the output at each stage in the [screenshots](screenshots/) folder.
-
-1. **Parsing (commits 1–7):** set up the project structure, loaded captures with Scapy, grouped packets into connections and added protocol statistics, host classification, top talkers and port analysis.
-2. **Detections (commits 8–13):** added unusual port detection, a risk score engine, port scan detection, cleartext protocol detection and brute force detection.
-3. **Enrichment and reporting (commits 14–18):** added an alert summary, MITRE ATT&CK mapping, JSON export, an executive summary and a text report.
-4. **Network graph (commits 19–21):** built graph data from the connections, exported it as JSON and drew it as an image with NetworkX and Matplotlib.
-5. **Dashboard (commits 22–28):** built a Flask dashboard with summary cards, an alert table, live data from the findings file and a protocol chart with Chart.js.
-6. **Privacy (commit 29):** anonymised the exported findings so real IP addresses from my home network are never shared.
-7. **Detection tuning:** I tested the tool on a capture of my own home network and found it flagged 8.8.8.8 and 1.1.1.1 as port scanners. The cause was DNS and web replies going to random ephemeral ports. I changed the detections to count only TCP SYN connection attempts, which removed the false positives and brought the risk score from 80 (HIGH) down to 0 (LOW), and added unit tests for each detection.
-
-| Before | After |
-|---|---|
-| ![Before](screenshots/commit-15-mitre-mapping.png) | ![After](screenshots/commit-30-detection-tuning.png) |
-
-## Privacy
-
-Packet captures can contain sensitive information about a network. Capture files and generated reports are excluded from the repository by `.gitignore`, and only captures of my own network were used for testing.
-
-## Roadmap
-
-- [x] Beaconing detection (regular connections to the same host, a sign of command and control)
-- [x] Suspicious DNS detection (long or random-looking domains, possible DNS tunnelling)
-- [x] Send alerts to [ThreatHunter SIEM](https://github.com/Maliyka-L/ThreatHunter_SIEM)
-- [ ] UDP scan detection
+```
+ThreatHunter_SIEM/
+├── app.py
+├── requirements.txt
+├── config/
+│   ├── log_analysis.json      # web log rule settings
+│   ├── alert_engine.json      # host event rule settings
+│   ├── threat_intelligence.json  # cache and lookup settings
+│   └── case_management.json   # which alerts become cases
+├── logs/
+│   ├── web/                   # sample web server logs
+│   └── host/                  # sample host events
+├── modules/
+│   ├── log_analysis.py        # web log detection
+│   ├── alert_engine.py        # host event detection and correlation
+│   ├── threat_intelligence.py # VirusTotal and AbuseIPDB enrichment
+│   └── case_management.py     # sends alerts to Investigation Manager
+├── data/
+│   ├── indicators.json        # threat intelligence cache
+│   └── cases.json             # which alerts already have a case
+├── screenshots/               # images used in this README
+└── templates/
+    ├── dashboard.html
+    ├── alerts.html
+    ├── threats.html
+    └── cases.html
+```
 
 ## Licence
 
-MIT Licence. See [LICENSE](LICENSE).
+MIT
